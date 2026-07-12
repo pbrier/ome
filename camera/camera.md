@@ -40,7 +40,7 @@ $ v4l2-ctl --set-parm=10 --device /dev/video0 --set-fmt-video=width=1920,height=
 ```
 And on the other side pick it up with mplayer:
 ```
-$ nc openmower.local 8888 | mplayer -fps 30 -demuxer lavf "http://openmower.local:8888/?action=stream&ignored.mjpg"
+$ nc openmower.local 8888 | mplayer -fps 30 -demuxer lavf -
 ```
 or to save to a file:
 ```
@@ -134,6 +134,82 @@ $ docker run -ti --device /dev/video0 -v `pwd`:/ws sgtwilko/rpi-raspbian-opencv:
 
 This seems to get *10 fps* at *10%* system load.
 
-Now for some [Image Processing!](imageprocessing.md)
+### Visual odometry
 
-And Why not show the image in the [app](app/app.md)
+[`src/visual_odometry.py`](src/visual_odometry.py) tracks features frame-to-frame
+(Lucas-Kanade optical flow) and prints horizontal/vertical speed plus a
+focal-length-based estimate of horizontal (yaw) rotation rate. It has its own
+`Dockerfile` (plain `python:3.11-slim` + `opencv-python`, since it only needs to
+run on a dev PC for testing, not on the RPi itself):
+
+```
+$ cd camera/src
+$ docker build -t ome-visual-odometry .
+```
+
+Quick offline test against the sample clip already in this repo (no camera
+needed) — `--source` also accepts a video file, and `--no-display` skips the
+GUI window, which the container doesn't have anyway:
+
+```
+$ docker run --rm -v `pwd`/../..:/ws ome-visual-odometry \
+    python3 /ws/camera/src/visual_odometry.py --source /ws/pose/undock-dark.mjpg --no-display --fps 10
+```
+
+On the mower, against the live camera (drop `--no-display` and forward X11 if
+you want to see the tracked-flow overlay):
+
+```
+$ docker run --rm --device /dev/video0 -v `pwd`:/ws ome-visual-odometry \
+    python3 /ws/visual_odometry.py --source 0 --width 640 --height 480 --fps 10 --no-display
+```
+
+To save an annotated copy of the run instead of (or in addition to) a live
+window, add `--output` and pick which overlays to draw: `--arrows` draws the
+scaled flow vector at the frame center, `--bargraph` draws full-width/height
+zero-centered bars docked to all four edges of the frame — yaw rate along the
+top, horizontal speed along the bottom, vertical speed on the left, and
+forward speed (the same tau-filtered signal that feeds the accumulated
+forward-displacement total) on the right. All reported speed/rotation values
+are smoothed with a low-pass filter (`--tau`, default 0.5s) since raw
+frame-to-frame flow is noisy; the accumulated forward distance is still
+printed to the console each frame:
+
+```
+$ docker run --rm -v `pwd`/../..:/ws ome-visual-odometry \
+    python3 /ws/camera/src/visual_odometry.py --source /ws/pose/undock-dark.mjpg --no-display --fps 10 \
+    --output /ws/camera/annotated.mp4 --arrows --bargraph
+```
+
+`--output` is encoded as H.264/mp4 (with `+faststart`) so it plays directly in
+a browser — frames are piped to a system `ffmpeg` process rather than using
+`cv2.VideoWriter`, since the pip `opencv-python` wheel's bundled FFmpeg has no
+libx264 and only writes patent-unencumbered codecs most browsers won't play.
+The process handles `SIGINT`/`SIGTERM` to close that pipe and wait for ffmpeg
+to finish muxing, so `--output` still produces a playable video even if the
+container is stopped (`docker stop`) mid-run.
+
+Note: `--focal` (focal length in pixels) defaults to the frame width as a rough
+placeholder — calibrate the real value for accurate rotation/speed numbers.
+
+For working through a long recording: `--skip-frames N` discards N frames
+once at startup, `--step-frames N` discards N extra frames after every
+processed frame (cheap sub-sampling), and `--num-frames N` stops after N
+processed frames — each defaults to 0 (off).
+
+`--export-graph out.png` saves a matplotlib summary figure when the run ends
+(on a clean stop, `q`, `Ctrl-C`, or `--num-frames` running out): vertical
+speed and yaw rate vs. frame, their running integrals (forward distance and
+heading), and a turtle plot of the resulting dead-reckoned path — each
+frame's incremental forward distance taken in the direction of that frame's
+cumulative heading:
+
+```
+$ docker run --rm -v `pwd`/../..:/ws ome-visual-odometry \
+    python3 /ws/camera/src/visual_odometry.py --source /ws/pose/undock-dark.mjpg --no-display --fps 10 \
+    --export-graph /ws/camera/summary.png
+```
+
+Now for some [Visual Odometry Experiments!](visual_odometry.md)
+
+And Why not show the image in the [app](../app/app.md)

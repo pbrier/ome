@@ -1,0 +1,1 @@
+docker run --rm -v `pwd`:/ws ome-visual-odometry   python3 /ws/src/visual_odometry.py --source /ws/$1 --no-display --step-frames 3 --fps 10   --output /ws/$1_annotated.mp4 --arrows --bargraph --export-graph $1.png | tee $1.data.txt
